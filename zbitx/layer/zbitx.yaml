@@ -1,0 +1,101 @@
+# METABEGIN
+# X-Env-Layer-Name: zbitx
+# X-Env-Layer-Category: app
+# X-Env-Layer-Desc: zbitx SDR application layer
+# X-Env-Layer-Version: 1.0.0
+# X-Env-Layer-Requires: trixie-minbase
+# METAEND
+---
+mmdebstrap:
+  packages:
+    - git
+    - build-essential
+    - libncurses-dev
+    - libasound2-dev
+    - libgtk-3-dev
+    - libfftw3-dev
+    - ntp
+    - ntpstat
+    - iptables-persistent
+    - sqlite3
+    - libsqlite3-dev
+    - kmod
+    - cmake
+    - wget
+    - ca-certificates
+
+  customize-hooks:
+    - |-
+      # Install WiringPi
+      mkdir -p $1/tmp/wiringpi
+      wget -O $1/tmp/wiringpi/wiringpi.deb https://github.com/WiringPi/WiringPi/releases/download/3.18/wiringpi_3.18_arm64.deb
+      chroot $1 dpkg -i /tmp/wiringpi/wiringpi.deb
+      rm -rf $1/tmp/wiringpi
+
+    - |-
+      # Clone and Build zbitx
+      # We clone into /opt/zbitx for a system-wide install, or maybe /home/pi/zbitx if user context is preferred.
+      # install.txt suggests building in place. Let's put it in /opt/zbitx and symlink if needed.
+      # Actually, the app likely expects to run as a user. Let's install to /home/pi/zbitx ensuring pi exists.
+      # User credentials layer creates user 'pi' usually via IGconf_device_user1.
+      # We'll assume the user is present or created.
+      
+      TARGET_DIR="$1/home/pi/zbitx"
+      mkdir -p "$TARGET_DIR"
+      git clone https://github.com/afarhan/zbitx.git "$TARGET_DIR"
+      
+      # Build
+      # The build script expects to run in the dir.
+      # We need to run this as the user ideally, or fix permissions later.
+      chroot $1 sh -c "cd /home/pi/zbitx && ./build sbitx"
+      
+      # Fix ownership
+      chroot $1 chown -R pi:pi /home/pi/zbitx
+
+    - |-
+      # System Configuration
+      
+      # snd-aloop module
+      echo "snd-aloop" >> $1/etc/modules
+      echo "options snd-aloop enable=1,1,1 index=1,2,3" >> $1/etc/modprobe.d/zbitx.conf
+
+      # configs
+      # config.txt modification is tricky inside chroot as /boot/firmware is the mount.
+      # rpi-image-gen handles config.txt via templates usually.
+      # We can try to append if the file exists, or rely on user using a custom config.txt template.
+      # For now, we will append to the file if it exists in the image.
+      if [ -f $1/boot/firmware/config.txt ]; then
+        cat <<EOF >> $1/boot/firmware/config.txt
+      # zbitx config
+      gpio=4,17,27,22,10,9,11,5,6,13,26,16,12,7,8,25,24=ip,pu
+      gpio=24,23=op,pu
+      avoid_warnings=1
+      dtoverlay=audioinjector-wm8731-audio
+      # dtparam=audio=on # handled by comment
+      EOF
+        # Disable audio=on
+        sed -i 's/^dtparam=audio=on/#dtparam=audio=on/' $1/boot/firmware/config.txt
+      fi
+
+      # Remove lxplug-ptbatt
+      chroot $1 apt-get remove -y lxplug-ptbatt || true
+
+      # iptables
+      # We need to ensure these rules persist. iptables-persistent looks for /etc/iptables/rules.v4
+      mkdir -p $1/etc/iptables
+      cat <<EOF > $1/etc/iptables/rules.v4
+      *nat
+      :PREROUTING ACCEPT [0:0]
+      :INPUT ACCEPT [0:0]
+      :OUTPUT ACCEPT [0:0]
+      :POSTROUTING ACCEPT [0:0]
+      -A PREROUTING -p tcp -m tcp --dport 80 -j REDIRECT --to-ports 8080
+      -A OUTPUT -d 127.0.0.1/32 -p tcp -m tcp --dport 80 -j REDIRECT --to-ports 8080
+      COMMIT
+      EOF
+
+      # Hosts
+      # Adding sbitx.local alias
+      sed -i 's/127.0.0.1\tlocalhost/127.0.0.1\tlocalhost sbitx.local/' $1/etc/hosts
+      echo "sbitx" > $1/etc/hostname
+

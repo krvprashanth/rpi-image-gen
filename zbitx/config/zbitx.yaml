@@ -1,0 +1,13 @@
+device:
+  layer: rpizero2w
+
+layer:
+  base: trixie-minbase
+  custom: zbitx
+
+image:
+  layer: image-rpios
+  name: zbitx
+  boot_part_size: 200%
+  root_part_size: 300%
+  compression: zstd
